@@ -1,5 +1,3 @@
-from multiprocessing.managers import convert_to_error
-
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -42,14 +40,16 @@ class RoPE(nn.Module):
         self.sin = torch.sin(rotation_angle)
 
     def forward(self, x, pos_offset=0):
-        seq_len = x.size(2)
+        # x has shape (batch, seq, heads, head_dim): positions live on axis 1.
+        seq_len = x.size(1)
         x1, x2 = x.chunk(2, dim=-1)
 
-        adj_cos = self.cos[pos_offset: pos_offset + seq_len].unsqueeze(0).unsqueeze(0).to(x.dtype)
-        adj_sin = self.sin[pos_offset: pos_offset + seq_len].unsqueeze(0).unsqueeze(0).to(x.dtype)
+        # (1, seq, 1, head_dim) broadcasts over batch and head axes.
+        adj_cos = self.cos[pos_offset: pos_offset + seq_len].unsqueeze(0).unsqueeze(2).to(x.dtype)
+        adj_sin = self.sin[pos_offset: pos_offset + seq_len].unsqueeze(0).unsqueeze(2).to(x.dtype)
 
         rotation = torch.cat((-x2, x1), dim=-1)
-        x_rotated = (x1 * adj_cos) + (rotation * adj_sin)
+        x_rotated = (x * adj_cos) + (rotation * adj_sin)
 
         return x_rotated.to(dtype=x.dtype)
 
@@ -62,7 +62,7 @@ class GroupedQueryAttention(nn.Module):
         self.num_groups = num_groups
         self.group_size = num_heads // num_groups
         self.head_dim = d_model // num_heads
-        self.rope_embed = RoPE(d_model, seq_len)
+        self.rope_embed = RoPE(self.head_dim, seq_len)
 
         self.w_q = nn.Linear(d_model, num_heads * self.head_dim)
         self.w_k = nn.Linear(d_model, num_groups * self.head_dim)
@@ -89,9 +89,9 @@ class GroupedQueryAttention(nn.Module):
     def forward(self, x, mask):
         batch_size, seq_len = x.size(0), x.size(1)
 
-        q = self.w_q(x).view(batch_size, seq_len, self.num_heads, self.head_dim, bias=False)
-        k = self.w_k(x).view(batch_size, seq_len, self.num_heads, self.head_dim, bias=False)
-        v = self.w_v(x).view(batch_size, seq_len, self.num_heads, self.head_dim, bias=False)
+        q = self.w_q(x).view(batch_size, seq_len, self.num_heads, self.head_dim)
+        k = self.w_k(x).view(batch_size, seq_len, self.num_groups, self.head_dim)
+        v = self.w_v(x).view(batch_size, seq_len, self.num_groups, self.head_dim)
 
         q = self.rope_embed(q)
         k = self.rope_embed(k)
@@ -105,7 +105,9 @@ class GroupedQueryAttention(nn.Module):
 
         scores = torch.matmul(q, k.transpose(-2, -1)) / (self.head_dim ** 0.5)
         if mask is not None:
-            scores = scores.masked_fill(mask == 0, float("-inf"))
+            # mask marks future positions (True above the diagonal), so
+            # fill the scores where the mask is True, not where it is False.
+            scores = scores.masked_fill(mask, float("-inf"))
 
         attn_weights = F.softmax(scores, dim=-1)
         output = torch.matmul(attn_weights, v)
@@ -187,7 +189,8 @@ class LLAMA3Model(nn.Module):
         x = self.input_embed(input_idx)
 
         num_tokens = input_idx.shape[1]
-        mask = torch.triu(torch.ones(num_tokens, num_tokens, dtype=torch.bool), diagonal=1)
+        # True above the diagonal: future positions that must be masked out.
+        mask = torch.triu(torch.ones(num_tokens, num_tokens, dtype=torch.bool, device=input_idx.device), diagonal=1)
 
         for transformer_block in self.transformer_blocks:
             x = transformer_block(x, mask)
