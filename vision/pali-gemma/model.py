@@ -21,8 +21,8 @@ class PaliGemmaForConditionalGeneration(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.vision = SiglipVisionModel(config.vision_config)
-        self.multimodal = PaliGemmaMultiModalProjector(config)
+        self.vision_tower = SiglipVisionModel(config.vision_config)
+        self.multi_modal_projector = PaliGemmaMultiModalProjector(config)
         self.vocab_size = config.vocab_size
 
         language_model = GemmaForCausalLM(config.text.config)
