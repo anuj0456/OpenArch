@@ -74,3 +74,20 @@ def test_causal_prefix_consistency():
             prefix_logits = model(input_ids[:, :prefix_len])
             assert torch.isfinite(prefix_logits).all()
             assert torch.allclose(prefix_logits, full_logits[:, :prefix_len], atol=1e-4, rtol=1e-4)
+
+
+def test_training_backpropagates_through_attention_biases():
+    model = _build_model(_load_module()).train()
+    input_ids = torch.randint(0, 1000, (2, 8))
+    logits = model(input_ids)
+    loss = torch.nn.functional.cross_entropy(
+        logits[:, :-1].reshape(-1, 1000), input_ids[:, 1:].reshape(-1)
+    )
+    loss.backward()
+
+    for block in model.transformer_blocks:
+        attention = block.grp_attn
+        for projection in (attention.w_q, attention.w_k, attention.w_v, attention.w_o):
+            assert projection.bias is not None
+            assert projection.bias.grad is not None
+            assert torch.isfinite(projection.bias.grad).all()

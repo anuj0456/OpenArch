@@ -36,8 +36,8 @@ class RoPE(nn.Module):
         position = torch.arange(seq_len)
 
         rotation_angle = position.unsqueeze(-1) * inv_freq.unsqueeze(0)
-        self.cos = torch.cos(rotation_angle)
-        self.sin = torch.sin(rotation_angle)
+        self.register_buffer("cos", torch.cos(rotation_angle), persistent=False)
+        self.register_buffer("sin", torch.sin(rotation_angle), persistent=False)
 
     def forward(self, x, pos_offset=0):
         # x has shape (batch, seq, heads, head_dim): positions live on axis 1.
@@ -64,10 +64,10 @@ class GroupedQueryAttention(nn.Module):
         self.head_dim = d_model // num_heads
         self.rope_embed = RoPE(self.head_dim, seq_len)
 
-        self.w_q = nn.Linear(d_model, num_heads * self.head_dim)
-        self.w_k = nn.Linear(d_model, num_groups * self.head_dim)
-        self.w_v = nn.Linear(d_model, num_groups * self.head_dim)
-        self.w_o = nn.Linear(num_heads * self.head_dim, d_model)
+        self.w_q = nn.Linear(d_model, num_heads * self.head_dim, bias=True)
+        self.w_k = nn.Linear(d_model, num_groups * self.head_dim, bias=True)
+        self.w_v = nn.Linear(d_model, num_groups * self.head_dim, bias=True)
+        self.w_o = nn.Linear(num_heads * self.head_dim, d_model, bias=True)
 
     @staticmethod
     def compute_freqs_cis(dim: int, end: int, theta: float = 10000.0):
@@ -180,7 +180,8 @@ class LLAMA3Model(nn.Module):
 
         self.input_embed = InputEmbedding(vocab_size, embed_dim)
         self.transformer_blocks = nn.ModuleList(
-            *[TransformerBlock(embed_dim, num_heads, num_groups, seq_len) for _ in range(transformer_layers)],
+            TransformerBlock(embed_dim, num_heads, num_groups, seq_len)
+            for _ in range(transformer_layers)
         )
         self.final_norm = RMSNorm(embed_dim)
         self.output_layer = OutputLayer(embed_dim, vocab_size)
